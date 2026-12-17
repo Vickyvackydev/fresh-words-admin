@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { 
   Search, 
   UploadCloud, 
@@ -9,7 +9,7 @@ import {
   ChevronLeft,
   X,
   History,
-  RotateCcw,
+  Archive,
   Trash2,
   BookOpen,
   Sparkles,
@@ -21,7 +21,7 @@ import {
   usePackageHistory, 
   useUploadPackage, 
   usePublishPackage, 
-  useRollbackPackage, 
+  useUnpublishPackage,
   useDeletePackage, 
   useUpdateDevotional,
   useCreateDevotional,
@@ -38,7 +38,7 @@ interface DevotionsProps {
 export default function Devotions({ categoryFilter, setCategoryFilter }: DevotionsProps) {
   const uploadPackageMutation = useUploadPackage();
   const publishPackageMutation = usePublishPackage();
-  const rollbackPackageMutation = useRollbackPackage();
+  const unpublishPackageMutation = useUnpublishPackage();
   const deletePackageMutation = useDeletePackage();
   const updateDevotionalMutation = useUpdateDevotional();
   const createDevotionalMutation = useCreateDevotional();
@@ -59,9 +59,16 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
     return "Daily Deliverance";
   });
   const currentYear = new Date().getFullYear();
-  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
+  const startYear = 2026;
+  const endYear = Math.max(startYear, currentYear) + 10;
+  const yearOptions = Array.from(
+    { length: endYear - startYear + 1 },
+    (_, i) => startYear + i
+  );
+  const [selectedYear, setSelectedYear] = useState<number>(Math.max(startYear, currentYear));
   const [selectedStatus, setSelectedStatus] = useState<string>("Published");
   const [searchTerm, setSearchTerm] = useState("");
+  const lastAutoSyncedCategoryRef = useRef<string | null>(null);
 
   // Sync category selection if set from sidebar
   useEffect(() => {
@@ -119,7 +126,7 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
   const [uploadCategory, setUploadCategory] = useState<
     "Daily Deliverance" | "Holiness" | "Prayer" | "Yearly Devotional"
   >("Daily Deliverance");
-  const [uploadYear, setUploadYear] = useState<number>(currentYear + 1);
+  const [uploadYear, setUploadYear] = useState<number>(Math.max(startYear, currentYear + 1));
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [showValidationReport, setShowValidationReport] = useState(false);
@@ -128,6 +135,8 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [abortController, setAbortController] = useState<AbortController | null>(null);
   const [deletingPackage, setDeletingPackage] = useState<Package | null>(null);
+  const [unpublishingPackage, setUnpublishingPackage] = useState<Package | null>(null);
+  const [publishingHistoryPackage, setPublishingHistoryPackage] = useState<Package | null>(null);
   const [packageIdToAppend, setPackageIdToAppend] = useState<string | null>(null);
 
   // Sync upload category selector with selected category when selected category changes
@@ -142,6 +151,28 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
     isFetching: isPackagesFetching, 
     refetch: refetchHistory 
   } = usePackageHistory(selectedCategory);
+
+  // When switching categories, auto-select the active published package's year if one exists in a different year (e.g. 2027 package published in late 2026)
+  useEffect(() => {
+    if (isPackagesLoading || isPackagesFetching) return;
+    if (lastAutoSyncedCategoryRef.current === selectedCategory) return;
+    lastAutoSyncedCategoryRef.current = selectedCategory;
+
+    const categoryPackages = packages.filter((p: Package) => p.category === selectedCategory);
+    if (categoryPackages.length === 0) return;
+
+    const hasPublishedInSelectedYear = categoryPackages.some(
+      (p: Package) => p.year === selectedYear && p.status.toLowerCase() === "published"
+    );
+    if (!hasPublishedInSelectedYear) {
+      const latestPublished = categoryPackages.find(
+        (p: Package) => p.status.toLowerCase() === "published"
+      );
+      if (latestPublished) {
+        setSelectedYear(latestPublished.year);
+      }
+    }
+  }, [packages, selectedCategory, selectedYear, isPackagesLoading, isPackagesFetching]);
 
   const filteredPackages = packages.filter((pkg: Package) => {
     if (pkg.category !== selectedCategory) return false;
@@ -166,6 +197,12 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
       });
     }
   });
+
+  // Yearly Devotional must always be listed sequentially by calendar day (Day 1 -> Day 365/366),
+  // whereas Daily Deliverance, Prayer, and Holiness retain their randomized order.
+  if (selectedCategory === "Yearly Devotional") {
+    allFilteredEntries.sort((a, b) => a.entry.default_day - b.entry.default_day);
+  }
 
   // Paginated Entries
   const totalPages = Math.ceil(allFilteredEntries.length / entriesPerPage);
@@ -294,32 +331,36 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
     });
   };
 
-  const handleRollback = (pkgId: string, category: string, year: number) => {
-    rollbackPackageMutation.mutate(pkgId, {
+  const handleConfirmHistoryPublish = () => {
+    if (!publishingHistoryPackage) return;
+    const { id: pkgId, category, year } = publishingHistoryPackage;
+    publishPackageMutation.mutate(pkgId, {
       onSuccess: () => {
-        toast.success(`Active package set to ${category} ${year}`);
+        toast.success(`${category} (${year}) published! Any previous active package was moved to archive.`);
+        setPublishingHistoryPackage(null);
         refetchHistory();
         setSelectedCategory(category as any);
         setSelectedYear(year);
+        setSelectedStatus("Published");
         setActiveTab("browse");
       },
       onError: (err: any) => {
-        toast.error("Failed to set active package: " + (err.message || "Unknown error"));
+        toast.error("Failed to publish package: " + (err.response?.data?.message || err.message || "Unknown error"));
       }
     });
   };
 
-  const handlePublishDraft = (pkgId: string, category: string, year: number) => {
-    publishPackageMutation.mutate(pkgId, {
+  const handleConfirmUnpublish = () => {
+    if (!unpublishingPackage) return;
+    const { id: pkgId, category, year } = unpublishingPackage;
+    unpublishPackageMutation.mutate(pkgId, {
       onSuccess: () => {
-        toast.success(`${category} ${year} package successfully published!`);
+        toast.success(`${category} (${year}) unpublished and marked as Archived.`);
+        setUnpublishingPackage(null);
         refetchHistory();
-        setSelectedCategory(category as any);
-        setSelectedYear(year);
-        setActiveTab("browse");
       },
       onError: (err: any) => {
-        toast.error("Failed to publish package: " + (err.message || "Unknown error"));
+        toast.error("Failed to unpublish package: " + (err.response?.data?.message || err.message || "Unknown error"));
       }
     });
   };
@@ -502,6 +543,10 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
     createDevotionalMutation.mutate(
       {
         category: createCategory,
+        package_id:
+          createCategory === selectedCategory && filteredPackages.length === 1
+            ? filteredPackages[0].id
+            : undefined,
         default_day: parsedDay,
         title: createTitle.trim(),
         scripture_reference: createScriptureRef.trim(),
@@ -638,14 +683,14 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
                   }}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-700 font-semibold focus:outline-none focus:border-orange-500"
                 >
-                  {Array.from({ length: 5 }, (_, i) => {
-                    const y = currentYear - 2 + i;
-                    return (
+                  {Array.from(new Set([...yearOptions, ...packages.map((p: Package) => p.year)]))
+                    .filter((y) => y >= startYear || packages.some((p: Package) => p.year === y))
+                    .sort((a, b) => a - b)
+                    .map((y) => (
                       <option key={y} value={y}>
                         {y}
                       </option>
-                    );
-                  })}
+                    ))}
                 </select>
               </div>
 
@@ -661,8 +706,9 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-700 font-semibold focus:outline-none focus:border-orange-500"
                 >
                   <option value="All">All Packages</option>
-                  <option value="Published">Published (Active)</option>
+                  <option value="Published">Active</option>
                   <option value="Archived">Archived</option>
+                  <option value="Draft">Draft</option>
                 </select>
               </div>
 
@@ -731,7 +777,7 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
                             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-sm uppercase ${
                               pkg.status.toLowerCase() === "published" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"
                             }`}>
-                              {pkg.status}
+                              {pkg.status.toLowerCase() === "published" ? "Active" : pkg.status}
                             </span>
                           )}
                         </div>
@@ -865,11 +911,10 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
                   onChange={(e) => setUploadYear(Number(e.target.value))}
                   className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-700 font-semibold focus:outline-none focus:border-orange-500 disabled:opacity-60"
                 >
-                  {Array.from({ length: 5 }, (_, i) => {
-                    const y = currentYear + i;
+                  {yearOptions.map((y) => {
                     let label = `${y}`;
                     if (y === currentYear) {
-                      label = `${y} (Current Active)`;
+                      label = `${y} (Current Year)`;
                     } else if (y === currentYear + 1) {
                       label = `${y} (Next Year)`;
                     }
@@ -1152,7 +1197,7 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <h3 className="font-bold text-slate-800 text-md">Package Archive</h3>
-              <p className="text-xs text-slate-400">Review, rollback, and purge devotional packages</p>
+              <p className="text-xs text-slate-400">Publish, unpublish (archive), and manage devotional packages</p>
             </div>
             
             {/* Quick Category filter inside Archive tab */}
@@ -1171,80 +1216,83 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
             </div>
           </div>
 
-          <div className="bg-slate-50 rounded-xl overflow-hidden">
+          <div className="bg-slate-50 rounded-xl overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-100 text-xxs font-bold text-slate-400 uppercase tracking-widest">
-                  <th className="px-6 py-4">Package</th>
-                  <th className="px-6 py-4">Size / Days</th>
-                  <th className="px-6 py-4">Status</th>
-                  <th className="px-6 py-4">Published Date</th>
-                  <th className="px-6 py-4 text-right">Actions</th>
+                  <th className="px-6 py-4 whitespace-nowrap">Package</th>
+                  <th className="px-6 py-4 whitespace-nowrap">Size / Days</th>
+                  <th className="px-6 py-4 whitespace-nowrap">Status</th>
+                  <th className="px-6 py-4 whitespace-nowrap">Published Date</th>
+                  <th className="px-6 py-4 text-right whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-50 text-xs text-slate-700">
-                {packages.map((pkg: Package) => (
+                {isPackagesLoading ? (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-12 text-center text-slate-400">
+                      <div className="inline-flex items-center gap-2 font-semibold">
+                        <Loader2 className="w-4 h-4 animate-spin text-orange-600" />
+                        <span>Loading packages for {selectedCategory}...</span>
+                      </div>
+                    </td>
+                  </tr>
+                ) : packages.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-12 text-center text-slate-400 font-medium">
+                      No packages uploaded yet for <strong>{selectedCategory}</strong>.
+                    </td>
+                  </tr>
+                ) : packages.map((pkg: Package) => (
                   <tr key={pkg.id} className="hover:bg-slate-50/50">
-                    <td className="px-6 py-4 font-bold text-slate-800 font-sans">
+                    <td className="px-6 py-4 font-bold text-slate-800 font-sans whitespace-nowrap">
                       {pkg.category} (<span className="font-mono text-slate-500 font-semibold">{pkg.year}</span>)
                     </td>
-                    <td className="px-6 py-4 font-mono font-semibold text-slate-600">
+                    <td className="px-6 py-4 font-mono font-semibold text-slate-600 whitespace-nowrap">
                       {pkg.devotionals?.length ?? 0} Days
                     </td>
-                    <td className="px-6 py-4">
+                    <td className="px-6 py-4 whitespace-nowrap">
                       {pkg.status.toLowerCase() === "published" ? (
-                        <span className="bg-emerald-50 text-emerald-700 text-xxs font-bold px-2 py-0.5 rounded-sm inline-flex items-center gap-1 border border-emerald-150">
-                          <span className="w-1 h-1 rounded-full bg-emerald-500" />
-                          <span>Active / Published</span>
+                        <span className="bg-emerald-50 text-emerald-700 text-xxs font-bold px-2.5 py-0.5 rounded-sm inline-flex items-center gap-1.5 border border-emerald-150 whitespace-nowrap">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                          <span>Active</span>
                         </span>
                       ) : pkg.status.toLowerCase() === "draft" ? (
-                        <span className="bg-amber-50 text-amber-600 text-xxs font-semibold px-2 py-0.5 rounded-sm border border-amber-150">
+                        <span className="bg-amber-50 text-amber-600 text-xxs font-semibold px-2.5 py-0.5 rounded-sm border border-amber-150 whitespace-nowrap">
                           Draft
                         </span>
                       ) : (
-                        <span className="bg-slate-100 text-slate-500 text-xxs font-semibold px-2 py-0.5 rounded-sm border border-slate-150">
+                        <span className="bg-slate-100 text-slate-500 text-xxs font-semibold px-2.5 py-0.5 rounded-sm border border-slate-150 whitespace-nowrap">
                           Archived
                         </span>
                       )}
                     </td>
-                    <td className="px-6 py-4 text-slate-500 font-mono">
+                    <td className="px-6 py-4 text-slate-500 font-mono whitespace-nowrap">
                       {moment(pkg.uploaded_at).format("MMM DD, YYYY")}
                     </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex gap-2 justify-end">
+                    <td className="px-6 py-4 text-right whitespace-nowrap">
+                      <div className="flex gap-2 justify-end items-center">
                         {pkg.status.toLowerCase() !== "published" ? (
                           <>
-                            {pkg.status.toLowerCase() === "archived" && (
+                            <button
+                              onClick={() => setPublishingHistoryPackage(pkg)}
+                              title={pkg.status.toLowerCase() === "archived" ? "Publish archived package" : "Publish draft package"}
+                              className="inline-flex items-center gap-1.5 text-xs text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 font-bold px-2.5 py-1.5 rounded-lg border border-emerald-200 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Publish</span>
+                            </button>
+                            {pkg.status.toLowerCase() === "draft" && (
                               <button
-                                onClick={() => handleRollback(pkg.id, pkg.category, pkg.year)}
-                                title="Rollback / Set Active"
-                                className="inline-flex items-center gap-1.5 text-xs text-orange-600 hover:text-orange-700 hover:bg-orange-50 font-bold px-2.5 py-1.5 rounded-lg border border-orange-100 transition-colors cursor-pointer"
+                                onClick={() => handleAppendClick(pkg)}
+                                title="Append split part/file to this draft package"
+                                className="inline-flex items-center gap-1.5 text-xs text-amber-600 hover:text-amber-700 hover:bg-amber-50 font-bold px-2.5 py-1.5 rounded-lg border border-amber-100 transition-colors cursor-pointer whitespace-nowrap"
                               >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>Set Active</span>
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Append Part</span>
                               </button>
                             )}
-                            {pkg.status.toLowerCase() === "draft" && (
-                              <>
-                                <button
-                                  onClick={() => handlePublishDraft(pkg.id, pkg.category, pkg.year)}
-                                  title="Publish Draft"
-                                  className="inline-flex items-center gap-1.5 text-xs text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 font-bold px-2.5 py-1.5 rounded-lg border border-emerald-100 transition-colors cursor-pointer"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Publish</span>
-                                </button>
-                                <button
-                                  onClick={() => handleAppendClick(pkg)}
-                                  title="Append split part/file to this draft package"
-                                  className="inline-flex items-center gap-1.5 text-xs text-amber-600 hover:text-amber-700 hover:bg-amber-50 font-bold px-2.5 py-1.5 rounded-lg border border-amber-100 transition-colors cursor-pointer"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span>Append Part</span>
-                                </button>
-                              </>
-                            )}
-                             <button
+                            <button
                               onClick={() => handleDeleteClick(pkg)}
                               title="Delete Package"
                               className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
@@ -1253,9 +1301,14 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
                             </button>
                           </>
                         ) : (
-                          <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider select-none px-3 py-1">
-                            Current Active
-                          </span>
+                          <button
+                            onClick={() => setUnpublishingPackage(pkg)}
+                            title="Unpublish package and mark as Archived"
+                            className="inline-flex items-center gap-1.5 text-xs text-amber-700 hover:text-amber-800 hover:bg-amber-50 font-bold px-2.5 py-1.5 rounded-lg border border-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Archive className="w-3.5 h-3.5" />
+                            <span>Unpublish</span>
+                          </button>
                         )}
                       </div>
                     </td>
@@ -1656,15 +1709,15 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
             </div>
 
             <div className="space-y-1">
-              <h3 className="font-extrabold text-slate-800 text-lg">Publish 365 Devotions?</h3>
-              <p className="text-xs text-slate-400 leading-normal">
-                This will compile and publish the <strong>{uploadCategory} ({uploadYear})</strong> devotional package. It will replace the currently active package for this category.
+              <h3 className="font-extrabold text-slate-800 text-lg">Publish Devotional Package?</h3>
+              <p className="text-xs text-slate-500 leading-normal">
+                This will publish the <strong>{uploadCategory} ({uploadYear})</strong> devotional package. Any currently published package in <strong>{uploadCategory}</strong> (across any year) will be automatically unpublished and marked as <strong>Archived</strong>.
               </p>
             </div>
 
             <div className="bg-amber-50 border border-amber-100 rounded-xl p-3.5 flex gap-2 text-amber-800 text-xs leading-normal">
               <AlertCircle className="w-4.5 h-4.5 text-amber-600 flex-shrink-0 mt-0.5" />
-              <span><strong>Note:</strong> Historical packages are kept in the archive, and you can roll back to a previously active package at any time from the Package History tab.</span>
+              <span><strong>Note:</strong> Only one package per category can be published at a time. Unpublished packages remain safely in Package History as Archived and can be re-published anytime.</span>
             </div>
 
             <div className="flex gap-3 justify-end pt-2">
@@ -1676,9 +1729,89 @@ export default function Devotions({ categoryFilter, setCategoryFilter }: Devotio
               </button>
               <button
                 onClick={handlePublish}
-                className="px-5 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-xs font-semibold tracking-wide cursor-pointer shadow-md shadow-orange-600/10"
+                disabled={publishPackageMutation.isPending}
+                className="px-5 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-xs font-semibold tracking-wide cursor-pointer shadow-md shadow-orange-600/10 disabled:opacity-50"
               >
-                Publish Package
+                {publishPackageMutation.isPending ? "Publishing..." : "Publish Package"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          MODAL: PUBLISH FROM PACKAGE HISTORY CONFIRMATION
+          ======================================================== */}
+      {publishingHistoryPackage && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white border border-slate-100 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 font-sans text-left">
+            <div className="p-3 bg-emerald-50 text-emerald-600 rounded-xl w-fit">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+
+            <div className="space-y-1">
+              <h3 className="font-extrabold text-slate-800 text-lg">Publish {publishingHistoryPackage.category} ({publishingHistoryPackage.year})?</h3>
+              <p className="text-xs text-slate-500 leading-normal">
+                Publishing <strong>{publishingHistoryPackage.category} ({publishingHistoryPackage.year})</strong> will make it the sole active package for this category. Any currently published package in <strong>{publishingHistoryPackage.category}</strong> will be automatically unpublished and marked as <strong>Archived</strong>.
+              </p>
+            </div>
+
+            <div className="flex gap-3 justify-end pt-2">
+              <button
+                onClick={() => setPublishingHistoryPackage(null)}
+                className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-lg text-xs font-semibold tracking-wide cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleConfirmHistoryPublish}
+                disabled={publishPackageMutation.isPending}
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold tracking-wide cursor-pointer shadow-md shadow-emerald-600/10 disabled:opacity-50"
+              >
+                {publishPackageMutation.isPending ? "Publishing..." : "Confirm & Publish"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          MODAL: UNPUBLISH PACKAGE CONFIRMATION
+          ======================================================== */}
+      {unpublishingPackage && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white border border-slate-100 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4 font-sans text-left">
+            <div className="p-3 bg-amber-50 text-amber-600 rounded-xl w-fit">
+              <Archive className="w-6 h-6" />
+            </div>
+
+            <div className="space-y-1">
+              <h3 className="font-extrabold text-slate-800 text-lg">Unpublish Devotional Package?</h3>
+              <p className="text-xs text-slate-500 leading-normal">
+                Are you sure you want to unpublish <strong>{unpublishingPackage.category} ({unpublishingPackage.year})</strong>?
+              </p>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-100 rounded-xl p-3.5 flex gap-2 text-amber-800 text-xs leading-normal">
+              <AlertCircle className="w-4.5 h-4.5 text-amber-600 flex-shrink-0 mt-0.5" />
+              <span>
+                This package will be marked as <strong>Archived</strong> and will no longer be served to app users until you publish it again or publish another package.
+              </span>
+            </div>
+
+            <div className="flex gap-3 justify-end pt-2">
+              <button
+                onClick={() => setUnpublishingPackage(null)}
+                className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-lg text-xs font-semibold tracking-wide cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleConfirmUnpublish}
+                disabled={unpublishPackageMutation.isPending}
+                className="px-5 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold tracking-wide cursor-pointer shadow-md shadow-amber-600/10 disabled:opacity-50"
+              >
+                {unpublishPackageMutation.isPending ? "Unpublishing..." : "Unpublish & Archive"}
               </button>
             </div>
           </div>

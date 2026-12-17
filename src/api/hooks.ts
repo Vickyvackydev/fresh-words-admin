@@ -81,6 +81,7 @@ export function useUploadPackage() {
     }) => adminService.uploadPackage(category, year, file, packageId, onProgress, signal),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "packages"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "dashboard"] });
     },
   });
 }
@@ -96,12 +97,24 @@ export function usePublishPackage() {
   });
 }
 
+export function useUnpublishPackage() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (packageId: string) => adminService.unpublishPackage(packageId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "packages"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "dashboard"] });
+    },
+  });
+}
+
 export function useRollbackPackage() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (packageId: string) => adminService.rollbackPackage(packageId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "packages"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "dashboard"] });
     },
   });
 }
@@ -120,7 +133,7 @@ export function useDeletePackage() {
     mutationFn: (packageId: string) => adminService.deletePackage(packageId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "packages"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "dashboard"] });
     },
   });
 }
@@ -141,6 +154,7 @@ export function useUpdateDevotional() {
     }) => adminService.updateDevotional(devotionalId, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "packages"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "dashboard"] });
     },
   });
 }
@@ -162,6 +176,7 @@ export function useCreateDevotional() {
     }) => adminService.createDevotional(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "packages"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "dashboard"] });
     },
   });
 }
@@ -172,6 +187,7 @@ export function useDeleteDevotional() {
     mutationFn: (devotionalId: string) => adminService.deleteDevotional(devotionalId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "packages"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "dashboard"] });
     },
   });
 }

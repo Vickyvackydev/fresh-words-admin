@@ -5,6 +5,17 @@ export interface LoginResponse {
   email: string;
 }
 
+export interface DashboardPackageSummary {
+  id: string;
+  category: string;
+  year: number;
+  status: "draft" | "published" | "archived" | string;
+  file_name: string;
+  uploaded_at: string;
+  devotionals_count?: number;
+  devotionals?: Devotional[];
+}
+
 export interface DashboardStats {
   total_feedback: number;
   unread_feedback: number;
@@ -12,7 +23,8 @@ export interface DashboardStats {
   total_devotionals: number;
   total_hymns?: number;
   db_storage_usage: string;
-  active_packages?: any[];
+  active_packages?: DashboardPackageSummary[];
+  packages?: DashboardPackageSummary[];
   total_active_reads?: number;
   active_reads_percentage_change?: string;
   daily_analytics?: { day: string; reads: number; feedback: number }[];
@@ -206,6 +218,13 @@ export const adminService = {
 
   publishPackage: async (packageId: string): Promise<Package> => {
     const response = await api.post("/admin/packages/publish", {
+      package_id: packageId,
+    });
+    return response.data.data;
+  },
+
+  unpublishPackage: async (packageId: string): Promise<Package> => {
+    const response = await api.post("/admin/packages/unpublish", {
       package_id: packageId,
     });
     return response.data.data;
